@@ -1,11 +1,10 @@
 from datetime import datetime
-from uuid import UUID
 
 from pydantic import BaseModel
 
 
 class Ping(BaseModel):
-    ping_id: UUID
+    ping_id: int  # (device_idx << 32) | (day << 20) | seq; see services/generator/pings.ping_ids
     device_id: str
     tenant_id: str
     ts: datetime

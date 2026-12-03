@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     spoofer_rate: float | None = None
     spoof_pattern_mix: dict[str, float] | None = None
     metro_spread_km: float | None = None
+    anchor_spread_km: dict[str, float] | None = None
     device_home_metro_prob: float | None = None
     max_anchors_per_device: int | None = None
     geofence_anchor_prob: float | None = None
@@ -51,7 +52,7 @@ class Settings(BaseSettings):
     device_block_size: int | None = None
 
     @field_validator("chaos_rates", "stream_names", "batch_limits", "worker_counts",
-                     "behavior_mix", "sdk_versions", "accuracy_mix", "spoof_pattern_mix",
+                     "behavior_mix", "sdk_versions", "accuracy_mix", "spoof_pattern_mix", "anchor_spread_km",
                      "geofence_radius_m", mode="before")
     @classmethod
     def parse_json_like_env(cls, value):
