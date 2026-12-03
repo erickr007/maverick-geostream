@@ -23,6 +23,7 @@ spoof_pattern_mix: {teleport: 0.40, static_while_moving: 0.30, fixed_accuracy: 0
 
 # Geography and geofences
 metro_spread_km: 12.0
+anchor_spread_km: {stationary: 1.5, walking: 1.5, driving: 12.0, mixed: 6.0}  # how far errands are from home
 device_home_metro_prob: 0.85
 max_anchors_per_device: 4
 geofence_anchor_prob: 0.35    # share of a device's anchors placed inside its tenant's geofences

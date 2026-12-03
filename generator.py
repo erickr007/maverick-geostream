@@ -1,7 +1,14 @@
+"""maverick-geostream synthetic data generator.
+
+    python generator.py plan     --config config.example.yaml --out ./output
+    python generator.py generate --out ./output --workers 8
+    python generator.py verify   --out ./output [--compare ./output_other]
+"""
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -11,8 +18,9 @@ except ImportError:  # pragma: no cover - handled at runtime
     yaml = None
 
 from api.dependencies import Settings
-from services.generator.generator import Generator
 from services.generator.plan import build_plan
+from services.generator.runner import run_generate
+from services.generator.verify import run_verify
 
 
 def _load_settings(config_path: str | None) -> Settings:
@@ -29,9 +37,7 @@ def _load_settings(config_path: str | None) -> Settings:
             raise RuntimeError("PyYAML is required for YAML config files. Install it with: pip install PyYAML")
         data = yaml.safe_load(raw_text) or {}
     else:
-        import json as _json
-
-        data = _json.loads(raw_text)
+        data = json.loads(raw_text)
 
     if not isinstance(data, dict):
         raise ValueError(f"Config file must contain a dictionary object: {path}")
@@ -43,19 +49,24 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="generator")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    plan_parser = subparsers.add_parser("plan", help="Build the device and shard plan for a run")
-    plan_parser.add_argument("--config", type=str, default=None, help="Optional config file path")
-    plan_parser.add_argument("--seed", type=int, default=None, help="Optional random seed")
-    plan_parser.add_argument("--out", type=str, default="./output", help="Output root; the plan is written to <out>/plan")
+    plan_parser = subparsers.add_parser("plan", help="Build tenants, geofences, devices and the shard plan")
+    plan_parser.add_argument("--config", type=str, default=None, help="Config file (YAML or JSON)")
+    plan_parser.add_argument("--seed", type=int, default=None, help="Override global_seed")
+    plan_parser.add_argument("--out", type=str, default="./output", help="Output root; the plan goes to <out>/plan")
 
-    generate_parser = subparsers.add_parser("generate", help="Generate data and write parquet output")
-    generate_parser.add_argument("--config", type=str, default=None, help="Optional config file path")
-    generate_parser.add_argument("--seed", type=int, default=None, help="Optional random seed")
-    generate_parser.add_argument("--workers", type=int, default=1, help="Number of worker shards to target")
-    generate_parser.add_argument("--out", type=str, default="./output", help="Output directory for generated parquet files")
+    generate_parser = subparsers.add_parser("generate", help="Generate pings for every shard in the plan")
+    generate_parser.add_argument("--out", type=str, default="./output", help="Output root holding <out>/plan")
+    generate_parser.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1),
+                                 help="Worker processes (does not change the output)")
+    generate_parser.add_argument("--config", type=str, default=None,
+                                 help="Only used to build a plan if <out>/plan does not exist yet")
+    generate_parser.add_argument("--seed", type=int, default=None,
+                                 help="Only used to build a plan if <out>/plan does not exist yet")
 
-    verify_parser = subparsers.add_parser("verify", help="Validate parquet output and distribution checks")
-    verify_parser.add_argument("--out", type=str, default="./output", help="Output directory to verify")
+    verify_parser = subparsers.add_parser("verify", help="Check the output's integrity and distributions")
+    verify_parser.add_argument("--out", type=str, default="./output", help="Output root to verify")
+    verify_parser.add_argument("--compare", type=str, default=None,
+                               help="Another output root: report whether the two datasets are identical")
 
     return parser
 
@@ -66,30 +77,34 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command == "plan":
-            settings = _load_settings(args.config)
-            summary = build_plan(settings, seed=args.seed, out_dir=args.out)
+            summary = build_plan(_load_settings(args.config), seed=args.seed, out_dir=args.out)
             print(json.dumps(summary, indent=2, sort_keys=True))
             return 0
 
         if args.command == "generate":
-            settings = _load_settings(args.config)
-            generator = Generator(settings=settings, seed=args.seed, workers=args.workers, out_dir=args.out)
-            summary = generator.generate(out_dir=args.out, workers=args.workers)
-            print(json.dumps(summary, indent=2, sort_keys=True))
-            return 0
+            plan_file = Path(args.out) / "plan" / "shard_plan.parquet"
+            if not plan_file.exists():
+                print(f"No plan in {args.out}; building one first", flush=True)
+                build_plan(_load_settings(args.config), seed=args.seed, out_dir=args.out)
+            elif args.seed is not None or args.config is not None:
+                print("Note: --seed/--config are ignored because a plan already exists; "
+                      "rerun `plan` to change them", file=sys.stderr)
+            manifest = run_generate(args.out, workers=args.workers)
+            summary = {k: v for k, v in manifest.items() if k != "files"}
+            print(json.dumps(summary, indent=2))
+            return 0 if not manifest["failures"] else 1
 
         if args.command == "verify":
-            generator = Generator(out_dir=args.out)
-            summary = generator.verify(out_dir=args.out)
-            print(json.dumps(summary, indent=2, sort_keys=True))
-            return 0
+            report = run_verify(args.out, compare=args.compare)
+            print(json.dumps(report, indent=2))
+            return 0 if report["ok"] else 1
 
         parser.error(f"Unknown command: {args.command}")
         return 2
     except Exception as exc:  # pragma: no cover - CLI error path
-        print(str(exc), file=sys.stderr)
+        print(f"error: {exc}", file=sys.stderr)
         return 1
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # required: spawned workers re-import this module and must not rerun main()
     raise SystemExit(main())

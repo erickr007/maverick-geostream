@@ -31,6 +31,7 @@ import pyarrow.parquet as pq
 from models.device import EXPECTED_DAILY_PINGS, Behavior, Device
 from models.shardspec import ShardSpec
 from models.tenant import Industry, PlanTier, Tenant
+from services.utility.geo import distance_km
 
 DAY_MS = 86_400_000
 KM_PER_DEG_LAT = 110.574
@@ -57,6 +58,8 @@ DEFAULT_METROS: list[dict[str, Any]] = [
 
 GEOFENCE_CATEGORIES = np.array(["store", "parking_lot", "warehouse", "office", "competitor"])
 GEOFENCE_CATEGORY_WEIGHTS = np.array([0.45, 0.20, 0.10, 0.10, 0.15])
+# A geofence anchor is only used if the geofence is within this many anchor spreads of home.
+GEOFENCE_REACH_SPREADS = 3.0
 
 _NAME_ADJ = np.array(["North", "Blue", "Summit", "Harbor", "Iron", "Golden", "Cedar", "Bright",
                       "Swift", "Prairie", "Coastal", "Silver", "Maple", "Granite", "Lumen", "Atlas"])
@@ -249,12 +252,16 @@ def _build_devices(rng: np.random.Generator, cfg: dict[str, Any], tenants: dict[
     pattern = pat_names[rng.choice(len(pat_names), size=n, p=pat_p)]
     spoof_pattern = np.where(is_spoofer, pattern, "none")
 
-    # Anchors: 1..max per device; some sit inside one of the tenant's geofences.
+    # Anchors: 1..max per device, scattered around home by how far that behavior travels
+    # (a walker's errands are a short walk away; a driver's are across the metro).
+    # Some anchors sit inside one of the tenant's geofences, if that geofence is within reach.
     k = rng.integers(1, int(cfg["max_anchors_per_device"]) + 1, size=n)
     a_total = int(k.sum())
     a_dev = np.repeat(np.arange(n), k)
-    a_lat, a_lng = _offset_km(m_lat[a_dev], m_lng[a_dev],
-                              rng.normal(0, spread, a_total), rng.normal(0, spread, a_total))
+    spread_by_behavior = np.array([float(cfg["anchor_spread_km"][b]) for b in beh_names])
+    a_spread = spread_by_behavior[beh_code][a_dev]
+    a_lat, a_lng = _offset_km(home_lat[a_dev], home_lng[a_dev],
+                              rng.normal(0, 1, a_total) * a_spread, rng.normal(0, 1, a_total) * a_spread)
 
     gf_counts = geofences["_counts"]
     gf_start = np.cumsum(gf_counts) - gf_counts
@@ -262,6 +269,9 @@ def _build_devices(rng: np.random.Generator, cfg: dict[str, Any], tenants: dict[
     eligible = at_home_metro[a_dev]  # geofences live in the tenant's home metro
     wants_gf = eligible & (rng.random(a_total) < float(cfg["geofence_anchor_prob"]))
     gf_pick = gf_start[a_owner] + np.floor(rng.random(a_total) * gf_counts[a_owner]).astype(np.int64)
+    reach_km = GEOFENCE_REACH_SPREADS * a_spread
+    wants_gf &= distance_km(home_lat[a_dev], home_lng[a_dev],
+                            geofences["center_lat"][gf_pick], geofences["center_lng"][gf_pick]) <= reach_km
     # Land well inside the circle: up to half the radius from the center.
     r_km = geofences["radius_m"][gf_pick] / 1000.0 * 0.5 * np.sqrt(rng.random(a_total))
     theta = rng.uniform(0, 2 * np.pi, a_total)
@@ -432,6 +442,7 @@ PLAN_DEFAULTS: dict[str, Any] = {
     "spoofer_rate": 0.01,
     "spoof_pattern_mix": {"teleport": 0.40, "static_while_moving": 0.30, "fixed_accuracy": 0.30},
     "metro_spread_km": 12.0,
+    "anchor_spread_km": {"stationary": 1.5, "walking": 1.5, "driving": 12.0, "mixed": 6.0},
     "device_home_metro_prob": 0.85,
     "max_anchors_per_device": 4,
     "geofence_anchor_prob": 0.35,
