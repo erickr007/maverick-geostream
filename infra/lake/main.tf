@@ -1,4 +1,4 @@
-# Geostream lake: S3 bucket, Glue database, Athena workgroup with a scan cap,
+# Geostream lake: S3 bucket, Glue database, Athena workgroup with a scan cap, a small VPC,
 # and one EC2 box (reached through SSM, no SSH keys) to generate and re-lay the data.
 #
 #   cd infra/lake && terraform init && terraform apply
@@ -88,6 +88,65 @@ resource "aws_athena_workgroup" "geostream" {
   }
 }
 
+# ---------------------------------------------------------------- network (own VPC, so the box never
+# depends on the account's default VPC; no inbound rules at all: SSM works over outbound HTTPS)
+
+# Put the subnet in a zone that actually offers the instance type (not every us-east-1 zone has c7i).
+data "aws_ec2_instance_type_offerings" "worker" {
+  location_type = "availability-zone"
+  filter {
+    name   = "instance-type"
+    values = [var.instance_type]
+  }
+}
+
+resource "aws_vpc" "geostream" {
+  cidr_block           = "10.42.0.0/16"
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+  tags                 = { Name = "geostream-vpc" }
+}
+
+resource "aws_internet_gateway" "geostream" {
+  vpc_id = aws_vpc.geostream.id
+  tags   = { Name = "geostream-igw" }
+}
+
+resource "aws_subnet" "public" {
+  vpc_id                  = aws_vpc.geostream.id
+  cidr_block              = "10.42.0.0/24"
+  availability_zone       = sort(data.aws_ec2_instance_type_offerings.worker.locations)[0]
+  map_public_ip_on_launch = true
+  tags                    = { Name = "geostream-public" }
+}
+
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.geostream.id
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.geostream.id
+  }
+  tags = { Name = "geostream-public" }
+}
+
+resource "aws_route_table_association" "public" {
+  subnet_id      = aws_subnet.public.id
+  route_table_id = aws_route_table.public.id
+}
+
+resource "aws_security_group" "worker" {
+  name        = "geostream-worker"
+  description = "geostream worker: outbound only (SSM, S3, package repos)"
+  vpc_id      = aws_vpc.geostream.id
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+  tags = { Name = "geostream-worker" }
+}
+
 # ---------------------------------------------------------------- EC2 worker (SSM only)
 
 data "aws_ami" "al2023" {
@@ -157,6 +216,10 @@ resource "aws_instance" "worker" {
   ami                    = data.aws_ami.al2023.id
   instance_type          = var.instance_type
   iam_instance_profile   = aws_iam_instance_profile.worker.name
+  subnet_id              = aws_subnet.public.id
+  vpc_security_group_ids = [aws_security_group.worker.id]
+  associate_public_ip_address = true # the SSM agent must reach the SSM endpoints over the internet
+  depends_on             = [aws_route_table_association.public] # route to the internet exists before boot
   instance_initiated_shutdown_behavior = "terminate" # `sudo shutdown -h now` ends the bill
   root_block_device {
     volume_size = 300 # GiB gp3: 32 GB base + 4 layouts + sort spill space
