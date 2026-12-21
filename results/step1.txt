@@ -1,0 +1,9 @@
+{'rows': 998404191, 'bytes': 31716323068, 'checksum': 'bbd0cea31ee8798017185be54571f3020d1aa77c2084f64283cc4cc83d5c339b'} {'workers': 16, 'seconds': 102.11, 'rows_per_second': 9777451}
+a            files=   259  total=  33.34 GB  avg=  128.73 MB  min=   57.17 MB  max=  130.79 MB
+b            files=   168  total=  21.65 GB  avg=  128.90 MB  min=   92.72 MB  max=  130.78 MB
+c            files=   336  total=  24.36 GB  avg=   72.50 MB  min=   10.18 MB  max=  132.24 MB
+d            files= 14000  total=  21.69 GB  avg=    1.55 MB  min=    0.00 MB  max=  130.73 MB
+files_128mb  files=    24  total=   3.09 GB  avg=  128.88 MB  min=   94.74 MB  max=  130.78 MB
+files_16mb   files=   178  total=   3.09 GB  avg=   17.38 MB  min=   11.41 MB  max=   17.61 MB
+files_1mb    files=  2670  total=   2.75 GB  avg=    1.03 MB  min=    0.17 MB  max=    1.52 MB
+files_512mb  files=     6  total=   3.09 GB  avg=  515.51 MB  min=  514.48 MB  max=  516.38 MB
