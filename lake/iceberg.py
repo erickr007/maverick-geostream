@@ -74,9 +74,11 @@ def stream(args) -> None:
 
 
 def files(args) -> None:
-    show(athena.run(f"""SELECT partition, count(*) AS files, sum(record_count) AS rows,
-       round(avg(file_size_in_bytes) / 1e6, 2) AS avg_mb, round(min(file_size_in_bytes) / 1e6, 2) AS min_mb
-FROM "{TABLE}$files" GROUP BY partition ORDER BY files DESC"""))
+    # Athena's $files table has no partition column, so use $partitions: one row per partition
+    # with its live record_count, file_count and total_size (bytes).
+    show(athena.run(f"""SELECT partition, file_count AS files, record_count AS rows,
+       round(total_size / 1e6 / file_count, 2) AS avg_mb, round(total_size / 1e9, 2) AS total_gb
+FROM "{TABLE}$partitions" ORDER BY file_count DESC"""))
 
 
 def snapshots(args) -> None:

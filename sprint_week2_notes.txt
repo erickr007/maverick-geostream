@@ -1,0 +1,74 @@
+Done when: the summary shows bytes scanned, rows read, p50 latency and cost for all 20 layout-query pairs, 
+and you've written one sentence per query explaining the winner in terms of partitions, row groups or columns.
+
+------------
+DATA LAYOUTS
+------------
+
+a
+dt
+Shuffled
+about 30
+Partition pruning only (the baseline)
+-----
+
+b
+dt
+tenant_id, device_id, ts
+about 30
++ row-group pruning on tenant and device
+-----
+
+c
+dt / hour
+Same as b
+24
++ finer time partitions
+-----
+
+d
+dt / h3_r4
+Same as b
+about 100
++ spatial partitions (H3 resolution 4, cells about 40 km across)
+--------------------
+
+--------
+QUERIES
+--------
+
+q1_tenant_day
+"How many pings and devices did this customer have yesterday?"
+
+q2_device_trail
+Support: "show me this phone's trail"
+
+q3_hour_all_tenants
+Ops: "which tenants were busiest at 17:00?"
+
+q4_near_geofence
+"Who was near this store?"
+
+q5_fleet_rollup
+Nightly report: pings, devices and spoof share per tenant per day
+
+--------------------
+
+-------
+WINNERS
+-------
+
+Query 1 -> B and C very similar numbers
+- GB scanned almost the same
+- B had 1/24th of the rows read as C
+- p50 latency was basically equal
+- B was slightly slower planning query execution
+- cost was equal
+
+Query 2 -> B wins with D being similar but slower latency and planning
+
+Query 3 -> C wins by far with the benefit of partitioning pruning on hour
+
+Query 4 -> D wins by far with benefit of partition pruning with h3
+
+Query 5 -> B wins with slightly less data scanned and lowest cost

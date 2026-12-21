@@ -1,0 +1,17 @@
+{
+  "day": "2026-01-03",
+  "hour": 17,
+  "tenant": "t_0498",
+  "device": "d_000465840",
+  "geofence": "g_0000774",
+  "geofence_tenant": "t_0020",
+  "box": {
+    "lat_min": 33.815797,
+    "lat_max": 33.833885,
+    "lng_min": -84.494565,
+    "lng_max": -84.472939
+  },
+  "h3_cells": [
+    "8444c1bffffffff"
+  ]
+}
