@@ -1,11 +1,11 @@
 # Geostream stream: one provisioned Kinesis stream with shard-level metrics, and one EC2 box (SSM only)
-# to drive 50k pings/s into it from the same region.
+# to drive 50k pings/s into it from the same region. The box runs in infra/lake's VPC and subnet.
 #
 #   cd infra/stream && terraform init && terraform apply
 #   terraform apply -var shard_count=64        # resize (Kinesis allows doubling or halving per step)
 #   terraform destroy
 #
-# Reads the week 2 lake bucket (geostream-lake-<account>) for the replay data; it must exist.
+# Needs infra/lake applied in the same account and region: its bucket (replay data) and its VPC.
 
 terraform {
   required_version = ">= 1.6"
@@ -53,51 +53,24 @@ resource "aws_kinesis_stream" "pings" {
   shard_level_metrics = ["IncomingRecords", "IncomingBytes", "WriteProvisionedThroughputExceeded"]
 }
 
-# ---------------------------------------------------------------- network (same shape as infra/lake)
+# ---------------------------------------------------------------- network: reuse infra/lake's VPC
+# A region allows 5 internet gateways (one per VPC) by default, so this stack doesn't make its own VPC.
+# It runs the box in the lake's public subnet, which already routes to the internet (SSM, Kinesis, S3).
+# infra/lake must be applied first; it already is, because the replay data lives in its bucket.
 
-data "aws_ec2_instance_type_offerings" "worker" {
-  location_type = "availability-zone"
-  filter {
-    name   = "instance-type"
-    values = [var.instance_type]
-  }
+data "aws_vpc" "lake" {
+  tags = { Name = "geostream-vpc" }
 }
 
-resource "aws_vpc" "stream" {
-  cidr_block           = "10.43.0.0/16"
-  enable_dns_support   = true
-  enable_dns_hostnames = true
-  tags                 = { Name = "geostream-stream-vpc" }
-}
-
-resource "aws_internet_gateway" "stream" {
-  vpc_id = aws_vpc.stream.id
-}
-
-resource "aws_subnet" "public" {
-  vpc_id                  = aws_vpc.stream.id
-  cidr_block              = "10.43.0.0/24"
-  availability_zone       = sort(data.aws_ec2_instance_type_offerings.worker.locations)[0]
-  map_public_ip_on_launch = true
-}
-
-resource "aws_route_table" "public" {
-  vpc_id = aws_vpc.stream.id
-  route {
-    cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.stream.id
-  }
-}
-
-resource "aws_route_table_association" "public" {
-  subnet_id      = aws_subnet.public.id
-  route_table_id = aws_route_table.public.id
+data "aws_subnet" "public" {
+  vpc_id = data.aws_vpc.lake.id
+  tags   = { Name = "geostream-public" }
 }
 
 resource "aws_security_group" "worker" {
   name        = "geostream-stream-worker"
   description = "load generator: outbound only"
-  vpc_id      = aws_vpc.stream.id
+  vpc_id      = data.aws_vpc.lake.id
   egress {
     from_port   = 0
     to_port     = 0
@@ -166,10 +139,9 @@ resource "aws_instance" "worker" {
   ami                                  = data.aws_ami.al2023.id
   instance_type                        = var.instance_type
   iam_instance_profile                 = aws_iam_instance_profile.worker.name
-  subnet_id                            = aws_subnet.public.id
+  subnet_id                            = data.aws_subnet.public.id
   vpc_security_group_ids               = [aws_security_group.worker.id]
   associate_public_ip_address          = true
-  depends_on                           = [aws_route_table_association.public]
   instance_initiated_shutdown_behavior = "terminate"
   root_block_device {
     volume_size = 60 # GiB: one simulated day of pings (~4.5 GB) plus room to sort it
