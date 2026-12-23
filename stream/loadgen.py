@@ -296,7 +296,7 @@ def worker(i: int, args: dict, t0_wall: float | None, out_dir: str, client_facto
                              "lag_s": [r[2] for r in late_rows]}), od / f"late_{i:02d}.parquet")
     pq.write_table(pa.table({"ping_id": [r[0] for r in dup_rows], "ts_ms": [r[1] for r in dup_rows],
                              "fast_retry": [r[2] for r in dup_rows]}), od / f"dups_{i:02d}.parquet")
-    return {"metrics": metrics, "sent_pings": sent_pings, "unique_pings": sent_unique,
+    return {"metrics": metrics, "t0": t0_wall, "sent_pings": sent_pings, "unique_pings": sent_unique,
             "late": len(late_rows), "dups": len(dup_rows)}
 
 
@@ -333,7 +333,11 @@ def write_results(out: Path, results: list[dict], meta: dict) -> dict:
             m = merged[s]
             w.writerow([s - secs[0], m["records"], m["pings"], round(m["bytes"] / 1e6, 3),
                         m["throttled"], m["errors"], m["calls"]])
-    steady = [merged[s] for s in secs[5:-5]] or [merged[s] for s in secs]
+    # "Steady" = the run window only, trimmed 3 s at each end. After the window, late pings and slow
+    # retries trickle out for up to (late_max_s / speedup) seconds; they are real sends but not the rate.
+    t0 = int(min(r.get("t0") or secs[0] for r in results))
+    win = [s for s in secs if t0 + 3 <= s < t0 + meta["duration"] - 3]
+    steady = [merged[s] for s in win] or [merged[s] for s in secs]
     tot = lambda k: sum(r[k] for r in results)
     thr = sum(m["throttled"] for m in merged.values())
     summ = {
@@ -343,6 +347,9 @@ def write_results(out: Path, results: list[dict], meta: dict) -> dict:
         "late_share": round(tot("late") / max(1, tot("unique_pings")), 4),
         "dup_share": round(tot("dups") / max(1, tot("unique_pings")), 4),
         "seconds": len(secs),
+        "window_seconds": meta["duration"],
+        "tail_seconds": max(0, secs[-1] - (t0 + meta["duration"])) if secs else 0,
+        "window_pings": sum(merged[s]["pings"] for s in secs if s < t0 + meta["duration"]),
         "steady_records_per_s": round(float(np.median([m["records"] for m in steady])), 1),
         "steady_pings_per_s": round(float(np.median([m["pings"] for m in steady])), 1),
         "steady_mb_per_s": round(float(np.median([m["bytes"] for m in steady])) / 1e6, 3),
