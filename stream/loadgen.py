@@ -163,7 +163,8 @@ def _encode(row: dict) -> bytes:
     return json.dumps(row, separators=(",", ":")).encode()
 
 
-def worker(i: int, args: dict, t0_wall: float, out_dir: str, client_factory=make_client) -> dict:
+def worker(i: int, args: dict, t0_wall: float | None, out_dir: str, client_factory=make_client,
+           barrier=None) -> dict:
     import duckdb
     faults = Faults(**args["faults"])
     W, pack, key_mode = args["workers"], args["pack"], args["key"]
@@ -178,6 +179,15 @@ def worker(i: int, args: dict, t0_wall: float, out_dir: str, client_factory=make
     rel = con.sql(q)   # DuckDB 2.x streams with to_arrow_reader; 1.x with fetch_record_batch
     reader = (rel.to_arrow_reader(50_000) if hasattr(rel, "to_arrow_reader")
               else con.execute(q).fetch_record_batch(50_000))
+    # Scanning and sorting a 143M-ping day takes ~20 s per worker before the first row comes out.
+    # Read the first batch, wait until every worker has one, and only then start the clock, so no
+    # worker starts behind schedule and bursts to catch up.
+    batches = iter(reader)
+    first = next(batches, None)
+    if barrier is not None:
+        barrier.wait()
+    if t0_wall is None:
+        t0_wall = time.time() + 0.5
 
     metrics: dict[int, dict] = {}
     sender = Sender(client_factory(), args["stream"], metrics)
@@ -223,7 +233,8 @@ def worker(i: int, args: dict, t0_wall: float, out_dir: str, client_factory=make
             _, _, data, key = heapq.heappop(held)
             emit(data, key)
 
-    for batch in reader:
+    import itertools
+    for batch in itertools.chain([first] if first is not None else [], batches):
         cols = batch.to_pydict()
         n = len(cols["ping_id"])
         if n == 0:
@@ -358,9 +369,11 @@ def cmd_run(a) -> None:
             "salt": a.salt, "buckets": a.buckets, "faults": asdict(Faults(a.late_rate, a.late_min_s, a.late_max_s, a.dup_rate, seed=a.seed))}
     print(f"day {day}: {total_day:,} pings -> speedup {speedup:.1f}x, about "
           f"{int(a.rate * a.duration):,} pings over {a.duration}s on {a.workers} workers")
-    t0 = time.time() + 3.0   # let every worker open its reader before the clock starts
-    with mp.get_context("spawn").Pool(a.workers) as pool:
-        results = pool.map(_run_worker, [(i, args, t0, str(out)) for i in range(a.workers)])
+    ctx = mp.get_context("spawn")
+    with ctx.Manager() as mgr, ctx.Pool(a.workers) as pool:
+        barrier = mgr.Barrier(a.workers)
+        print("workers are reading and sorting their share of the day; the clock starts when all are ready")
+        results = pool.map(_run_worker, [(i, args, None, str(out), make_client, barrier) for i in range(a.workers)])
     meta = {k: v for k, v in args.items() if k not in ("faults",)} | {"day": day, "target_rate": a.rate, "run": run}
     summ = write_results(out, results, meta)
     print(json.dumps(summ, indent=2))
