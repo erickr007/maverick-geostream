@@ -153,6 +153,12 @@ resource "aws_instance" "worker" {
     mkdir -p /data && chown ec2-user /data
   EOT
   tags = { Name = "geostream-stream-worker" }
+
+  # The AMI lookup returns the newest Amazon Linux image on every plan. Without this, a new image
+  # release makes Terraform replace the box, and its disk (generated data, results) goes with it.
+  lifecycle {
+    ignore_changes = [ami, user_data]
+  }
 }
 
 output "stream" { value = aws_kinesis_stream.pings.name }
